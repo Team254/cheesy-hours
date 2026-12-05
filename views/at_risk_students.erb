@@ -2,12 +2,13 @@
 
 <div class="container">
   <h2>At-Risk Students</h2>
-  <p>
-    Students are listed after 3 unexcused absences in the semester. The attendance limits are
-    <strong><%= @total_absence_limit %> total</strong> and
-    <strong><%= @consecutive_absence_limit %> consecutive</strong> unexcused absences.
-  </p>
-
+  <% if @report.hours? && @report.meetings? %>
+    <p>Fall attendance by missed hours and missed meetings.</p>
+  <% elsif @report.hours? %>
+    <p>Students with missed required hours, ordered by hours remaining in their semester allowance.</p>
+  <% else %>
+    <p>Students with three or more missed required meetings.</p>
+  <% end %>
   <form action="/at_risk_students" method="get" style="display: inline-flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; margin-bottom: 1.5rem;">
     <label for="semester-select" style="margin: 0;">Semester</label>
     <select id="semester-select" name="semester" style="margin: 0;">
@@ -28,37 +29,17 @@
       <thead>
         <tr>
           <th>Student</th>
-          <th>Total Unexcused</th>
-          <th>Longest Consecutive Streak</th>
-          <th>Most Recent Absence</th>
-          <th>Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        <% @at_risk_students.each do |row| %>
-          <% student = row[:student] %>
-          <tr>
-            <td><a href="/students/<%= student.id %>"><%= student.first_name %> <%= student.last_name %></a></td>
-            <td><%= row[:total_absences] %> / <%= @total_absence_limit %></td>
-            <td>
-              <%= row[:longest_streak] %> / <%= @consecutive_absence_limit %>
-              <% if row[:longest_streak_start] %>
-                <small style="display: block; white-space: nowrap;">
-                  <%= row[:longest_streak_start].strftime("%b %-d") %>–<%= row[:longest_streak_end].strftime("%b %-d") %>
-                </small>
-              <% end %>
-            </td>
-            <td><%= row[:most_recent_absence].strftime("%b %-d, %Y") %></td>
-            <td>
-              <% if row[:status] == :over_limit %>
-                <span class="label label-important">Over limit</span>
-              <% elsif row[:status] == :at_limit %>
-                <span class="label label-warning">At limit</span>
-              <% else %>
-                <span class="label label-info">At risk</span>
-              <% end %>
-            </td>
-          </tr>
+          <% if @report.meetings? %><th>Missed meetings</th><th>Longest consecutive absence</th><% end %>
+          <% if @report.hours? %><th>Missed hours</th><th>Allowance</th><th>Remaining</th><th>Status</th><% end %>
+        </tr></thead><tbody>
+        <% @at_risk_students.each do |student, total, limit| %>
+          <% missed = total[:missed] %>
+          <tr><td><a href="/students/<%= student.id %>"><%= student.first_name %> <%= student.last_name %></a></td>
+            <% if @report.meetings? %><td><%= total[:missed_meetings] %></td><td><%= total[:longest_streak] %></td><% end %>
+            <% if @report.hours? %>
+            <td><%= Attendance.hours(missed) %><% if total[:missing_schedules].positive? %> (<%= total[:missing_schedules] %> missing schedule times)<% end %></td><td><%= limit || "—" %></td>
+            <td><%= limit ? Attendance.hours([limit*3600-missed,0].max) : "—" %></td>
+            <td><%= total[:missing_schedules].positive? ? "Partial records" : (!limit ? "No allowance set" : (missed > limit*3600 ? "Over limit" : (missed == limit*3600 ? "At limit" : "Within allowance"))) %></td><% end %></tr>
         <% end %>
       </tbody>
     </table>

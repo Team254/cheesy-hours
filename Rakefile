@@ -13,5 +13,12 @@ namespace :db do
   task :migrate do
     require_relative "db"
     Sequel::Migrator.run(DB, "db/migrations")
+    if ENV["RACK_ENV"] == "production" || ENV["TEAM254_ENV"] == "prod"
+      require "active_support"
+      require_relative "attendance"
+      program = CheesyHours::Config.program
+      members = CheesyCommon::Auth.find_users_with_permission("HOURS_SIGN_IN", program: program)
+      Attendance.sync_roster_roles!(members, program)
+    end
   end
 end

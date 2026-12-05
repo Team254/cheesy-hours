@@ -8,6 +8,7 @@ require "active_support/time"
 require "cgi"
 require_relative "hours_config"
 require_relative "sms_webhook"
+require_relative "attendance"
 require "csv"
 require "digest"
 require "pathological"
@@ -33,6 +34,8 @@ module CheesyHours
       :events => ["Events", :date, :date]
     }.freeze
     DevUser = Struct.new(:name_display, :bcp_id) do
+      def role = "MENTOR"
+      def status = "CURRENT"
       def has_permission?(_permission)
         true
       end
@@ -147,13 +150,13 @@ module CheesyHours
           :delete_count => batch_delete_count,
           :remaining_count => remaining_batch_count
         }
-        project_seconds = DB.fetch(
-          "SELECT COALESCE(SUM(TIMESTAMPDIFF(SECOND, time_in, time_out)), 0) AS seconds FROM lab_sessions WHERE time_in < ? AND time_out IS NOT NULL",
-          cutoff_time
-        ).get(:seconds).to_f
+        project_seconds = LabSession.where { time_in < cutoff_time }.exclude(time_out: nil)
+                                    .eager(student: :suspensions).all.sum do |visit|
+          visit.student ? visit.student.credited_visit_seconds(visit) : 0
+        end
         crossing_sessions = DB[:lab_sessions]
                             .where(Sequel[:time_in] < cutoff_time)
-                            .where(Sequel.|({ :time_out => nil }, Sequel[:time_out] > cutoff_time))
+                            .where(Sequel.|({ :time_out => nil, :missed_checkout => false }, Sequel[:time_out] > cutoff_time))
                             .count
         {
           :cutoff_date => cutoff_date,
@@ -161,7 +164,7 @@ module CheesyHours
           :datasets => datasets,
           :batch_ids_to_delete => batch_ids_to_delete,
           :rows => rows,
-          :project_hours => project_seconds / 3600,
+          :project_hours => project_seconds / 3600.0,
           :crossing_sessions => crossing_sessions
         }
       end
@@ -203,7 +206,7 @@ module CheesyHours
             :id => Integer(student.bcp_id.to_s, 10),
             :first_name => name[1].to_s,
             :last_name => name[0].to_s,
-            :join_date => parse_members_join_date(student)
+            :join_date => parse_members_join_date(student), :leader => Attendance.leadership_role?(student.role)
           }
         rescue ArgumentError
           halt(409, "Members returned a student with an invalid ID.")
@@ -219,7 +222,7 @@ module CheesyHours
         members_students.sort_by! { |student| student[:id] }
         database_students = Student.order(:id).all.map do |student|
           { :id => student.id, :first_name => student.first_name, :last_name => student.last_name,
-            :join_date => student.join_date }
+            :join_date => student.join_date, :leader => student.leader }
         end
         members_by_id = members_students.each_with_object({}) { |student, rows| rows[student[:id]] = student }
         database_by_id = database_students.each_with_object({}) { |student, rows| rows[student[:id]] = student }
@@ -230,7 +233,8 @@ module CheesyHours
           database_student = database_by_id[id]
           next if members_student[:first_name] == database_student[:first_name] &&
                   members_student[:last_name] == database_student[:last_name] &&
-                  members_student[:join_date] == database_student[:join_date]
+                  members_student[:join_date] == database_student[:join_date] &&
+                  members_student[:leader] == database_student[:leader]
 
           updates << { :current => database_student, :replacement => members_student }
         end
@@ -249,7 +253,7 @@ module CheesyHours
 
       def student_roster_fingerprint(students)
         Digest::SHA256.hexdigest(JSON.generate(students.map do |student|
-          [student[:id], student[:first_name], student[:last_name], student[:join_date].to_s]
+          [student[:id], student[:first_name], student[:last_name], student[:join_date].to_s, student[:leader]]
         end))
       end
 
@@ -276,14 +280,24 @@ module CheesyHours
         halt(400, "Invalid event.")
       end
 
-      def excused_absence_counts_by_student_id(event_ids)
-        counts = Hash.new(0)
-        return counts if event_ids.empty?
-        checked_in_pairs = EventCheckIn.where(:event_id => event_ids).select_map([:event_id, :student_id]).to_set
-        EventExcusal.where(:event_id => event_ids).select_map([:event_id, :student_id]).each do |event_id, student_id|
-          counts[student_id] += 1 unless checked_in_pairs.include?([event_id, student_id])
+      def event_attendance_counts(events, students)
+        attended = Hash.new(0)
+        excused = Hash.new(0)
+        events.each do |event|
+          check_ins = event.event_check_ins.to_h { |record| [record.student_id, record] }
+          manual_excusals = event.event_excusals.map(&:student_id).to_set
+          students.each do |student|
+            check_in = check_ins[student.id]
+            if event.excused_by_suspension?(student, check_in)
+              excused[student.id] += 1
+            elsif check_in
+              attended[student.id] += 1
+            elsif manual_excusals.include?(student.id)
+              excused[student.id] += 1
+            end
+          end
         end
-        counts
+        [attended, excused]
       end
 
       def parse_excusal_date_range
@@ -303,6 +317,7 @@ module CheesyHours
     end
     # Enforce authentication for all non-public routes.
     before do
+      Attendance.expire_open_visits if Attendance.active?
       if ENV["DISABLE_AUTH"] == "1"
         dev_bcp_id = (ENV["HOURS_BYPASS_BCP_ID"] || "900001").to_i
         @user = DevUser.new("Dev User", dev_bcp_id)
@@ -311,6 +326,7 @@ module CheesyHours
         # Local dev bypass for Team 254 SSO.
         dev_bcp_id = (ENV["HOURS_BYPASS_BCP_ID"] || "900001").to_i
         @user = CheesyCommon::User.new(
+          "role" => "MENTOR", "status" => "CURRENT",
           "name_display" => "Dev User",
           "bcp_id" => dev_bcp_id,
           "permissions" => ["HOURS_SIGN_IN", "HOURS_VIEW", "HOURS_EDIT", "HOURS_DELETE", "HOURS_VIEW_REPORT", "ATTENDANCE_ADMIN", "DATABASE_ADMIN"]
@@ -334,8 +350,38 @@ module CheesyHours
       redirect "#{CheesyHours::Config.members_url}/logout"
     end
 
+    helpers do
+      def may_manage_suspensions?
+        Attendance.active? && @user && @user.status == "CURRENT" && Attendance.mentor_role?(@user.role)
+      end
+
+      def require_visit_access(student)
+        halt(403, "A mentor must handle this student’s attendance.") if Attendance.active? && (!student || !may_operate?(student))
+      end
+
+      def change_suspension
+        halt(403, "Mentor access required.") unless may_manage_suspensions?
+        token = session[:suspension_token]
+        halt(403, "Refresh the student profile and try again.") unless token && Rack::Utils.secure_compare(token, params[:token].to_s)
+        DB.transaction do
+          student = Student.where(id: params[:id]).for_update.first
+          halt(404, "Student not found.") unless student
+          current = StudentSuspension.where(student_id: student.id, ends_at: nil).for_update.first
+          yield student, current
+        end
+        redirect "/students/#{Integer(params[:id])}"
+      end
+
+      def may_operate?(student = nil)
+        return false unless @user && @user.status == "CURRENT"
+        return true if may_manage_suspensions?
+        return false unless Attendance.leadership_role?(@user.role) && @user.program == Config.program
+        @user.has_permission?("HOURS_SIGN_IN") && (student.nil? || (student.leader == false && @user.bcp_id != student.id))
+      end
+    end
+
     get "/" do
-      @signed_in_sessions = LabSession.where(:time_out => nil)
+      @signed_in_sessions = LabSession.open_visits
       @open_events = Event.open_on(user_time_zone.now.to_date).eager(:event_check_ins).all
       erb :index
     end
@@ -362,22 +408,13 @@ module CheesyHours
 
     get "/events" do
       require_event_admin
-      @events = Event.eager(:event_check_ins).order(Sequel.desc(:date), Sequel.desc(:id)).all
+      @events = Event.eager(:event_check_ins, :event_excusals).order(Sequel.desc(:date), Sequel.desc(:id)).all
       @student_count = Student.count
-      @attendance_students = Student.order(:last_name, :first_name).all
+      @attendance_students = Student.eager(:suspensions).order(:last_name, :first_name).all
       today = user_time_zone.now.to_date
-      reportable_event_ids = @events.select { |event| event.date < today || (event.date == today && !event.open?) }.map(&:id)
-      @attended_event_counts_by_student_id = if reportable_event_ids.empty?
-                                               Hash.new(0)
-                                             else
-                                               EventCheckIn.where(:event_id => reportable_event_ids)
-                                                           .all
-                                                           .each_with_object(Hash.new(0)) do |check_in, counts|
-                                                 counts[check_in.student_id] += 1
-                                               end
-                                             end
-      @excused_event_counts_by_student_id = excused_absence_counts_by_student_id(reportable_event_ids)
-      @reportable_event_count = reportable_event_ids.length
+      reportable_events = @events.select { |event| event.date < today || (event.date == today && !event.open?) }
+      @attended_event_counts_by_student_id, @excused_event_counts_by_student_id = event_attendance_counts(reportable_events, @attendance_students)
+      @reportable_event_count = reportable_events.length
       erb :events
     end
 
@@ -403,21 +440,14 @@ module CheesyHours
       content_type "text/csv"
       rows = [["Last Name", "First Name", "Student ID", "Events Attended", "Events Excused", "Events Missed"]]
       today = user_time_zone.now.to_date
-      event_ids = Event.all.select { |event| event.date < today || (event.date == today && !event.open?) }.map(&:id)
-      students = Student.order(:last_name, :first_name).all
-      attended_counts = if event_ids.empty?
-                          Hash.new(0)
-                        else
-                          EventCheckIn.where(:event_id => event_ids).all.each_with_object(Hash.new(0)) do |check_in, counts|
-                            counts[check_in.student_id] += 1
-                          end
-                        end
-      excused_counts = excused_absence_counts_by_student_id(event_ids)
+      events = Event.eager(:event_check_ins, :event_excusals).all.select { |event| event.date < today || (event.date == today && !event.open?) }
+      students = Student.eager(:suspensions).order(:last_name, :first_name).all
+      attended_counts, excused_counts = event_attendance_counts(events, students)
       students.each do |student|
         attended_count = attended_counts[student.id]
         excused_count = excused_counts[student.id]
         rows << [student.last_name, student.first_name, student.id, attended_count, excused_count,
-                 event_ids.length - attended_count - excused_count]
+                 events.length - attended_count - excused_count]
       end
       CSV.generate { |csv| rows.each { |row| csv << row } }
     end
@@ -439,11 +469,12 @@ module CheesyHours
     get "/events/:id" do
       require_event_admin
       @event = event_from_params
-      @students = Student.order(:last_name, :first_name).all
+      @students = Student.eager(:suspensions).order(:last_name, :first_name).all
       @check_ins_by_student_id = @event.event_check_ins.each_with_object({}) do |check_in, check_ins|
         check_ins[check_in.student_id] = check_in
       end
       @excused_student_ids = @event.event_excusals.map(&:student_id).to_set
+      @suspension_excused_ids = @students.select { |student| @event.excused_by_suspension?(student, @check_ins_by_student_id[student.id]) }.map(&:id).to_set
       erb :event
     end
 
@@ -473,18 +504,63 @@ module CheesyHours
       redirect "/events/#{event.id}"
     end
 
+    get "/lookup" do
+      halt 403 unless Attendance.active? && may_operate?
+      value = params[:student_id].to_s.strip
+      selected_id = value[/\((\d{6})\)\z/, 1]
+      if selected_id || value.match?(/\A(?:\d{4}|\d{6})\z/)
+        @target = Student.get_by_id((selected_id || value).to_i)
+      elsif !value.empty?
+        tokens = value.downcase.split
+        matches = Student.all.select do |student|
+          parts = [student.first_name, student.last_name].map(&:downcase)
+          tokens.all? { |token| parts.any? { |part| part.start_with?(token) } }
+        end
+        @target = matches.first if matches.one?
+      end
+      @signed_in_sessions = LabSession.open_visits
+      @open_events = Event.open_on(user_time_zone.now.to_date).eager(:event_check_ins).all
+      @lookup_error = "Choose a matching name or enter a student ID." unless @target
+      @visit = LabSession.open_visits.where(student_id: @target.id).first if @target
+      erb :index
+    end
+
     post "/signin" do
-      halt(403, "Insufficient permissions. If you're a student, please sign in on Events.") unless @user.has_permission?("HOURS_SIGN_IN")
+      return legacy_signin unless Attendance.active?
+      halt 403 unless may_operate?
+      require_lab_network
+      student = Student.get_by_id(params[:student_id])
+      halt 400, "Unknown student." unless student
+      halt 403, "A mentor must handle leader attendance." unless may_operate?(student)
+      DB.transaction do
+        student = Student.where(id: student.id).for_update.first
+        halt 403 unless student && may_operate?(student)
+        halt 409, "Student is already signed in." unless LabSession.open_visits.where(student_id: student.id).empty?
+        halt_if_before_join_date(student, Time.now.utc)
+        date = user_time_zone.now.to_date
+        build = ScheduledBuildDay.first(date: date)
+        halt 400, "Schedule a build with a start and end time for today before signing in." unless build&.starts_at && build.ends_at
+        student.add_lab_session(time_in: Time.now.utc, signed_in_by: @user.name_display)
+      end
+      redirect "/"
+    end
 
-      @student = Student.get_by_id(params[:student_id])
-      halt(400, "Invalid student.") if @student.nil?
-
+    def require_lab_network
       # Restrict sign-ins to the lab's IP address ranges.
       ip_whitelist = CheesyHours::Config.signin_ip_whitelist
       real_ip = request.env["HTTP_X_REAL_IP"].to_s
       if !ip_whitelist.empty? && (real_ip.empty? || ip_whitelist.none? { |ip| real_ip.start_with?(ip) })
         halt(400, "Invalid IP address. Must sign in from the Robotics Lab.")
       end
+    end
+
+    def legacy_signin
+      halt(403, "Insufficient permissions. If you're a student, please sign in on Events.") unless @user.has_permission?("HOURS_SIGN_IN")
+
+      @student = Student.get_by_id(params[:student_id])
+      halt(400, "Invalid student.") if @student.nil?
+
+      require_lab_network
 
       # Check for existing open lab sessions.
       unless LabSession.where(:student_id => @student.id, :time_out => nil).empty?
@@ -561,72 +637,18 @@ module CheesyHours
         @semester_end = Date.new(@semester_year, 7, 31)
       end
 
-      @total_absence_limit = 5
-      @consecutive_absence_limit = 3
-      students_by_id = Student.all.each_with_object({}) { |student, students| students[student.id] = student }
-      DB.fetch "SET sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''));" do end
-      attendance_rows = DB.fetch(
-        CALENDAR_BUILD_INFO_RANGE_QUERY,
-        @semester_start.strftime("%Y-%m-%d"),
-        @semester_end.strftime("%Y-%m-%d"),
-        1
-      ).all
-
-      @at_risk_students = attendance_rows.group_by { |row| row[:student_id] }.map do |student_id, rows|
-        student = students_by_id[student_id]
-        next if student.nil?
-
-        absence_dates = []
-        longest_streak = 0
-        longest_streak_start = nil
-        longest_streak_end = nil
-        current_streak = 0
-        current_streak_start = nil
-
-        rows.sort_by { |row| row[:build_date] }.each do |row|
-          next unless row[:build_date] <= today && row[:finalized] == 1 && row[:required] == 1 &&
-                      row[:not_yet_joined] == 0
-
-          if row[:attended] == 0 && row[:excused] == 0
-            absence_dates << row[:build_date]
-            current_streak_start ||= row[:build_date]
-            current_streak += 1
-            if current_streak > longest_streak
-              longest_streak = current_streak
-              longest_streak_start = current_streak_start
-              longest_streak_end = row[:build_date]
-            end
-          else
-            current_streak = 0
-            current_streak_start = nil
-          end
+      @report = Attendance::SemesterReport.new(@semester_start, @semester_end)
+      @at_risk_students = @report.students.all.filter_map do |student|
+        total = Attendance.totals(@report.days_for(student))
+        if @report.hours?
+          next if total[:missed].zero? && total[:missing_schedules].zero? && (!@report.meetings? || total[:missed_meetings].zero?)
+        else
+          next if total[:missed_meetings] < 3
         end
-
-        total_absences = absence_dates.length
-        next unless total_absences >= 3 || longest_streak >= 3
-
-        status = if total_absences > @total_absence_limit || longest_streak > @consecutive_absence_limit
-                   :over_limit
-                 elsif total_absences == @total_absence_limit || longest_streak == @consecutive_absence_limit
-                   :at_limit
-                 else
-                   :at_risk
-                 end
-        {
-          :student => student,
-          :total_absences => total_absences,
-          :longest_streak => longest_streak,
-          :longest_streak_start => longest_streak_start,
-          :longest_streak_end => longest_streak_end,
-          :most_recent_absence => absence_dates.last,
-          :status => status
-        }
-      end.compact
-      status_order = { :over_limit => 0, :at_limit => 1, :at_risk => 2 }
-      @at_risk_students.sort_by! do |row|
-        [status_order[row[:status]], -row[:total_absences], -row[:longest_streak], row[:student].last_name, row[:student].first_name]
+        [student, total, Attendance.allowance(student, @semester)]
+      end.sort_by do |student, total, limit|
+        [@report.hours? ? limit.to_i * 3600 - total[:missed] : -total[:missed_meetings], student.last_name]
       end
-
       erb :at_risk_students
     end
 
@@ -851,7 +873,7 @@ module CheesyHours
       if scheduled_build_day
         scheduled_build_day.update(:optional => true, :schedule_batch_id => nil)
       else
-        ScheduledBuildDay.create(:date => date, :optional => true)
+        halt 400, "Create this timed build in Build Schedule first."
       end
       OptionalBuild.where(:date => date).delete
 
@@ -873,7 +895,7 @@ module CheesyHours
       if scheduled_build_day
         scheduled_build_day.update(:optional => false, :schedule_batch_id => nil)
       else
-        ScheduledBuildDay.create(:date => date, :optional => false)
+        halt 400, "Create this timed build in Build Schedule first."
       end
 
       redirect safe_referrer
@@ -902,7 +924,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @referrer = request.referrer
       @date = params[:date]
-      erb :schedule_build_day
+      redirect "/build_schedule?date=#{parse_build_date(@date || user_time_zone.now.to_date.to_s)}"
     end
 
     post "/schedule_build_day" do
@@ -913,7 +935,7 @@ module CheesyHours
       optional = params[:optional] == "1" || params[:optional] == "true"
       date = params[:date]
       updated = ScheduledBuildDay.where(:date => date).update(:optional => optional, :schedule_batch_id => nil)
-      ScheduledBuildDay.create(:date => date, :optional => optional) if updated == 0
+      halt 400, "Create this timed build in Build Schedule first." if updated == 0 && !ScheduledBuildDay.first(date: date)
       OptionalBuild.where(:date => date).delete
 
       redirect safe_referrer
@@ -922,7 +944,7 @@ module CheesyHours
     get "/my_attendance" do
       halt(403, "You must be logged in.") if @user.nil?
       @student = Student[@user.bcp_id]
-      halt(400, "Student record not found. Please contact an administrator.") if @student.nil?
+      return erb(:no_student_attendance) if @student.nil?
       
       today = user_time_zone.now.to_date
       requested_semester = params[:semester].to_s.downcase
@@ -966,6 +988,7 @@ module CheesyHours
     get "/students/:id" do
       @student = Student[params[:id]]
       halt(400, "Invalid student.") if @student.nil?
+      session[:suspension_token] ||= SecureRandom.hex(32) if may_manage_suspensions?
       today = user_time_zone.now.to_date
       @attendance_events = Event.where { date <= today }
                                 .order(Sequel.desc(:date), Sequel.desc(:id))
@@ -975,6 +998,18 @@ module CheesyHours
       end
       @excused_event_ids = @student.event_excusals.map(&:event_id).to_set
       erb :student
+    end
+
+    post "/students/:id/suspensions" do
+      change_suspension do |student, current|
+        StudentSuspension.create(student_id: student.id, starts_at: Time.now.utc) unless current
+      end
+    end
+
+    post "/students/:id/suspensions/:period/end" do
+      change_suspension do |_student, current|
+        current.update(ends_at: Time.now.utc) if current && current.id.to_s == params[:period]
+      end
     end
 
     get "/students/:id/mark_excused" do
@@ -1039,6 +1074,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @student = Student[params[:id]]
       halt(400, "Invalid student.") if @student.nil?
+      require_visit_access(@student)
       @referrer = request.referrer
       if !params[:date].nil?
         # allow prefilling the date based on a url parameter
@@ -1052,6 +1088,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       student = Student[params[:id]]
       halt(400, "Invalid student.") if student.nil?
+      require_visit_access(student)
       halt_if_before_join_date(student, parse_user_time(params[:time_in]))
       student.add_lab_session(:time_in => parse_user_time(params[:time_in]),
                               :time_out => params[:time_out].to_s.empty? ? nil : parse_user_time(params[:time_out]),
@@ -1064,6 +1101,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @lab_session = LabSession[params[:id]]
       halt(400, "Invalid lab session.") if @lab_session.nil?
+      require_visit_access(@lab_session.student)
       halt_if_before_join_date(@lab_session.student, @lab_session.time_in)
       @referrer = request.referrer
       erb :edit_lab_session
@@ -1073,6 +1111,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @lab_session = LabSession[params[:id]]
       halt(400, "Invalid lab session.") if @lab_session.nil?
+      require_visit_access(@lab_session.student)
       halt_if_before_join_date(@lab_session.student, @lab_session.time_in, parse_user_time(params[:time_in]))
       if !params[:time_out].to_s.empty? && @lab_session.time_out.nil?
         mentor_name = @user.name_display
@@ -1086,7 +1125,8 @@ module CheesyHours
         :time_out => params[:time_out].to_s.empty? ? nil : parse_user_time(params[:time_out]),
         :notes => params[:notes],
         :mentor_name => mentor_name,
-        :excluded_from_total => params[:excluded_from_total] == "on"
+        :missed_checkout => @lab_session.missed_checkout && params[:time_out].to_s.empty?,
+        :excluded_from_total => params[:excluded_from_total] == "on" || (@lab_session.missed_checkout && params[:time_out].to_s.empty?)
       )
       redirect safe_referrer("/leader_board")
     end
@@ -1095,6 +1135,7 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_DELETE")
       @lab_session = LabSession[params[:id]]
       halt(400, "Invalid lab session.") if @lab_session.nil?
+      require_visit_access(@lab_session.student)
       halt_if_before_join_date(@lab_session.student, @lab_session.time_in)
       @referrer = request.referrer
       erb :delete_lab_session
@@ -1104,12 +1145,14 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_DELETE")
       @lab_session = LabSession[params[:id]]
       halt(400, "Invalid lab session.") if @lab_session.nil?
+      require_visit_access(@lab_session.student)
       halt_if_before_join_date(@lab_session.student, @lab_session.time_in)
       @lab_session.delete
       redirect safe_referrer("/leader_board")
     end
 
     get "/lab_sessions/:id/sign_out" do
+      halt(405, "Confirm sign-out at the attendance station.") if Attendance.active?
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_VIEW")
       lab_session = LabSession[params[:id]]
       halt(400, "Invalid lab session.") if lab_session.nil?
@@ -1118,12 +1161,24 @@ module CheesyHours
       redirect "/"
     end
 
+    post "/lab_sessions/:id/sign_out" do
+      halt 405 unless Attendance.active?
+      visit = LabSession[params[:id]]
+      halt 404 unless visit && visit.student
+      halt 403, "A mentor must handle leader attendance." unless may_operate?(visit.student)
+      now = Time.now.utc
+      changed = Attendance.checkable_visits(now).where(id: visit.id).update(time_out: now, mentor_name: @user.name_display)
+      halt 409, "Session already closed." unless changed == 1
+      redirect "/"
+    end
+
     get "/lab_sessions/open" do
-      @signed_in_sessions = LabSession.where(:time_out => nil).order(:id)
+      @signed_in_sessions = LabSession.open_visits.order(:id)
       erb :signed_in_list
     end
 
     get "/new_mentor" do
+      halt(403, "Mentor access required.") if Attendance.active? && !may_manage_suspensions?
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       erb :new_mentor
     end
@@ -1134,6 +1189,7 @@ module CheesyHours
     end
 
     post "/mentors" do
+      halt(403, "Mentor access required.") if Attendance.active? && !may_manage_suspensions?
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       halt(400, "Missing first name.") if params[:first_name].nil? || params[:first_name].empty?
       halt(400, "Missing last name.") if params[:last_name].nil? || params[:last_name].empty?
@@ -1144,6 +1200,7 @@ module CheesyHours
     end
 
     get "/mentors/:id/delete" do
+      halt(403, "Mentor access required.") if Attendance.active? && !may_manage_suspensions?
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @mentor = Mentor[params[:id]]
       halt(400, "Invalid mentor.") if @mentor.nil?
@@ -1151,6 +1208,7 @@ module CheesyHours
     end
 
     post "/mentors/:id/delete" do
+      halt(403, "Mentor access required.") if Attendance.active? && !may_manage_suspensions?
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_EDIT")
       @mentor = Mentor[params[:id]]
       halt(400, "Invalid mentor.") if @mentor.nil?
@@ -1187,10 +1245,9 @@ module CheesyHours
       if start_date > end_date
         halt(400, "Start date must be before end date.")
       end
-      @query = LabSession.exclude(:time_out => nil)
-                         .where { time_out >= start_date }
-                         .where { time_in <= end_date }
-                         .all
+      @query = LabSession.where { time_in <= end_date }
+                         .where(Sequel.|(Sequel[:time_out] >= start_date,
+                           Sequel.&({missed_checkout: true}, Sequel[:time_in] >= start_date))).all
       erb :search
     end
 
@@ -1212,9 +1269,8 @@ module CheesyHours
       # First check for special control messages.
       if sms_params.fetch("Body").strip.downcase == "gtfo"
         # Sign everyone out all at once.
-        LabSession.where(:time_out => nil).each do |lab_session|
-          lab_session.update(:time_out => Time.now.utc, :mentor => mentor)
-        end
+        now = Time.now.utc
+        Attendance.checkable_visits(now).update(time_out: now, mentor_id: mentor.id)
         return ["All students signed out."]
       end
 
@@ -1227,13 +1283,16 @@ module CheesyHours
           "Error: No matching student."
         else
           # Find the open lab session and sign it out.
-          lab_session = student.lab_sessions.select { |session| session.time_out.nil? }.first
+          lab_session = LabSession.open_visits.where(student_id: student.id).first
           if lab_session.nil?
             "Error: #{student.first_name} #{student.last_name} is not signed in."
           else
-            lab_session.update(:time_out => Time.now.utc, :mentor => mentor)
+            now = Time.now.utc
+            changed = Attendance.checkable_visits(now).where(id: lab_session.id).update(time_out: now, mentor_id: mentor.id)
+            next "Student is already signed out." unless changed == 1
+            lab_session.refresh
             "#{student.first_name} #{student.last_name} signed out after " +
-                "#{lab_session.duration_hours.round(1)} hours."
+                "#{Attendance.hours(student.credited_visit_seconds(lab_session))} hours."
           end
         end
       end
@@ -1274,14 +1333,14 @@ module CheesyHours
 
         reindex_preview[:added_students].each do |student|
           Student.create(:id => student[:id], :first_name => student[:first_name], :last_name => student[:last_name],
-                         :join_date => student[:join_date])
+                         :join_date => student[:join_date], :leader => student[:leader])
         end
         reindex_preview[:updated_students].each do |student|
           replacement = student[:replacement]
           Student.where(:id => replacement[:id]).update(
             :first_name => replacement[:first_name],
             :last_name => replacement[:last_name],
-            :join_date => replacement[:join_date]
+            :join_date => replacement[:join_date], :leader => replacement[:leader]
           )
         end
         removed_ids = reindex_preview[:removed_students].map { |student| student[:id] }
@@ -1304,7 +1363,7 @@ module CheesyHours
 
       rows = []
       rows << ["Last Name", "First Name", "Student ID", "Project Hours", "Total # of Sign Outs"].join(",")
-      Student.eager(:lab_sessions).order_by(:last_name).each do |student|
+      Student.eager(:lab_sessions, :suspensions).order_by(:last_name).each do |student|
         rows << [student.last_name, student.first_name, student.id, student.project_hours, student.total_sessions_attended].join(",")
       end
       rows.join("\n")
@@ -1323,16 +1382,25 @@ module CheesyHours
       halt(403, "Insufficient permissions.") unless @user.has_permission?("HOURS_VIEW_REPORT")
       content_type "text/csv"
 
-      rows = []
-      rows << ["Last Name", "First Name", "Student ID", "Attendance Percentage", "Project Hours", "Total # of Sign Outs"].join(",")
-      students_by_id = Student.eager(:lab_sessions).all.each_with_object({}) { |s, h| h[s.id] = s }
-      DB.fetch CALENDAR_STUDENT_INFO_QUERY do |row|
-        student = students_by_id[row[:student_id]]
-        next unless student
-        build_percentage = ((100 * row[:required_attended_count].to_f/row[:required_count]).to_i rescue "0").to_s + "%"
-        rows << [student.last_name, student.first_name, student.id, build_percentage, student.project_hours, student.total_sessions_attended].join(",")
+      today = user_time_zone.now.to_date
+      year = Integer(params.fetch("year", today.year))
+      semester = params.fetch("semester", today.month >= 8 ? "fall" : (today.month <= 5 ? "spring" : "summer"))
+      months = {"fall" => [8,12], "spring" => [1,5], "summer" => [6,7]}[semester]
+      halt 400 unless months
+      report = Attendance::SemesterReport.new(Date.new(year, months.first), Date.new(year, months.last, -1))
+      CSV.generate do |csv|
+        columns = ["Last Name", "First Name", "Student ID", "Project Hours"]
+        columns.concat(["Missed Meetings", "Longest Consecutive Absence", "Required Meetings Credited"]) if report.meetings?
+        columns.concat(["Missed Hours", "Allowance", "Required Builds Missing Schedule Times"]) if report.hours?
+        csv << columns
+        report.students.order(:last_name).all.each do |student|
+          total = Attendance.totals(report.days_for(student))
+          row = [student.last_name, student.first_name, student.id, Attendance.hours(total[:project])]
+          row.concat(total.values_at(:missed_meetings, :longest_streak, :required_attended)) if report.meetings?
+          row.concat([Attendance.hours(total[:missed]), Attendance.allowance(student, semester), total[:missing_schedules]]) if report.hours?
+          csv << row
+        end
       end
-      rows.join("\n")
     end
 
     get "/reset_hours" do
@@ -1401,12 +1469,16 @@ module CheesyHours
         halt(400, "Invalid IP address; this route must be triggered internally.")
       end
 
-      LabSession.where(:time_out => nil).each do |lab_session|
-        offset_hours = CheesyHours::Config.automatic_signout_offset_hours
-        signout_time = (Time.now + offset_hours * 3600).utc
-
-        lab_session.update(:time_out => signout_time, :mentor_name => "Automatic - Didn't Sign Out")
+      now = Time.now.utc
+      if Attendance.active?(now)
+        Attendance.expire_open_visits(now)
       end
+      legacy = LabSession.open_visits.where { time_in < Attendance::CUTOVER }
+      unless legacy.empty?
+        signout_time = now + Config.automatic_signout_offset_hours * 3600
+        legacy.update(time_out: signout_time, mentor_name: "Automatic - Didn't Sign Out")
+      end
+      status 204
     end
   end
 end

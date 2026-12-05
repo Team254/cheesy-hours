@@ -3,11 +3,12 @@
 <% range_end = @semester_end.strftime("%Y-%m-%d") %>
 <% semester_name = @semester.capitalize %>
 <% hide_optional = 0 %>
-<% DB.fetch "SET sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''));" do end %>
+
 
 <div class="container">
   <h2>My Attendance</h2>
   <p><strong><%= @student.first_name %> <%= @student.last_name %></strong> (Student ID: <%= @student.id %>)</p>
+  <% if @student.suspended_at?(Time.now.utc) %><p><strong>On suspension.</strong> Meetings are excused and project hours are paused.</p><% end %>
   
   <form action="/my_attendance" method="get" style="display: inline-flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; margin-bottom: 1.5rem;">
     <label for="semester-select" style="margin: 0;">Semester</label>
@@ -22,84 +23,43 @@
     <small>Range: <%= semester_name %> <%= @semester_year %> (<%= @semester_start.strftime("%b %-d") %> - <%= @semester_end.strftime("%b %-d") %>)</small>
   </form>
 
-  <% summary_row = DB.fetch(STUDENT_ATTENDANCE_RANGE_QUERY, range_start, range_end, @student.id, @student.id, @student.id, @student.id).first %>
-  <% if summary_row %>
-    <div style="margin-bottom: 1.5rem;">
-      <h3>Summary for <%= semester_name %> <%= @semester_year %></h3>
-      <table class="table table-striped table-bordered table-condensed" style="width: auto;">
-        <tr>
-          <th>Total Builds Attended</th>
-          <td><%= summary_row[:total_attended_count] %></td>
-        </tr>
-        <tr>
-          <th>Required Builds</th>
-          <td><%= summary_row[:required_count] %></td>
-        </tr>
-        <tr>
-          <th>Required Builds Attended</th>
-          <td><%= summary_row[:required_attended_count] %></td>
-        </tr>
-        <tr>
-          <th>Attendance Rate</th>
-          <td><%= (100 * summary_row[:required_attended_count].to_f / summary_row[:required_count]).to_i rescue "0" %>%</td>
-        </tr>
-        <tr>
-          <th><strong>Unexcused Absences</strong></th>
-          <td><strong><%= summary_row[:unexcused_count] %></strong></td>
-        </tr>
-      </table>
-    </div>
+  <% report = Attendance::SemesterReport.new(@semester_start, @semester_end) %>
+  <% days = report.days_for(@student) %>
+  <% total = Attendance.totals(days); used = Attendance.hours(total[:missed]); limit = Attendance.allowance(@student, @semester) %>
+  <% if report.meetings? %>
+    <% required = total[:missed_meetings] + total[:required_attended] %>
+    <h3>Meeting attendance</h3>
+    <p><strong><%= total[:missed_meetings] %> missed meetings</strong> · Longest consecutive absence: <%= total[:longest_streak] %></p>
+    <p>Required meetings credited: <%= total[:required_attended] %> of <%= required %><% if required.positive? %> (<%= 100 * total[:required_attended] / required %>%)<% end %> · Total builds attended: <%= total[:attended] %></p>
   <% end %>
-
+  <% if report.hours? %>
+  <h3>Missed-hours balance</h3>
+  <% if limit %><p><strong><%= used %> of <%= limit %> missed hours used</strong> ·
+    <%= Attendance.hours((limit*3600 - total[:missed]).abs) %> hours <%= total[:missed] > limit*3600 ? "over limit" : "remaining" %></p>
+  <% else %><p><%= used %> hours missed · <%= @semester == "summer" ? "No summer allowance specified" : "Roster role unconfirmed" %></p><% end %>
+  <% if total[:missing_schedules].positive? %><p>Missed hours exclude <%= total[:missing_schedules] %> required <%= total[:missing_schedules] == 1 ? "build" : "builds" %> without recorded start and end times.</p><% end %>
+  <% end %>
+  <p><strong>Project hours:</strong> <%= Attendance.hours(total[:project]) %> confirmed</p>
   <h3>Attendance by Date</h3>
   <table class="table table-striped table-bordered table-condensed">
-    <tr>
-      <th>Date</th>
-      <th>Day</th>
-      <th>Time</th>
-      <th>Status</th>
-      <th>Type</th>
-    </tr>
-    <% DB.fetch BUILD_DAYS_RANGE_QUERY, range_start, range_end, hide_optional do |build_date| %>
-      <% date_str = build_date[:build_date].strftime("%Y-%m-%d") %>
-      <% timed_build = build_date[:starts_at] && build_date[:ends_at] %>
-      <% session = @student.lab_sessions.select { |s| s.time_out && !s.excluded_from_total && s.time_in.in_time_zone(USER_TIME_ZONE).strftime("%Y-%m-%d") == date_str }.first unless timed_build %>
-      <% excused = @student.excused_sessions.select { |e| e.date.strftime("%Y-%m-%d") == date_str }.first %>
-      <% optional = build_date[:optional] == 1 %>
-      <% required = !optional %>
-      <% finalized = !timed_build || build_date[:ends_at] <= Time.now.utc %>
-      <% attended = timed_build ? @student.attended_timed_build?(build_date[:starts_at], build_date[:ends_at]) : !session.nil? %>
-      
-      <tr>
-        <td><%= build_date[:build_date].strftime("%m/%d/%Y") %></td>
-        <td><%= build_date[:build_date].strftime("%A") %></td>
-        <td>
-          <% if timed_build %>
-            <%= build_date[:starts_at].in_time_zone(USER_TIME_ZONE).strftime("%-l:%M %p") %>–<%= build_date[:ends_at].in_time_zone(USER_TIME_ZONE).strftime("%-l:%M %p") %>
-          <% else %>
-            —
+    <thead><tr><th>Date</th><th>Time</th><th>Type</th><% if report.meetings? %><th>Meeting credit</th><% end %><th>Visits</th><th>Project hours</th><% if report.hours? %><th>Missed hours</th><% end %></tr></thead>
+    <tbody><% report.builds.zip(days).each do |build, day| %>
+      <tr><td><%= build.date.strftime("%a, %b %-d") %></td>
+        <td><%= build.starts_at&.in_time_zone(USER_TIME_ZONE)&.strftime("%-l:%M %p") %>–<%= build.ends_at&.in_time_zone(USER_TIME_ZONE)&.strftime("%-l:%M %p") %></td>
+        <td><%= build.optional ? "Optional" : "Required" %></td>
+        <% if report.meetings? %><td><%= day[:meeting] %></td><% end %>
+        <td><% if report.hours? %><strong style="color:<%= Attendance.color(day[:status]) %>"><%= day[:status] %></strong><% elsif day[:visits].empty? %>—<% end %>
+          <% if report.hours? && day[:suspension_overlap] && !day[:suspension_excused] %>
+            <div><%= Attendance.hours(day[:excused_seconds]) %> hours excused</div>
           <% end %>
-        </td>
-        <td>
-          <% if !finalized && build_date[:starts_at] > Time.now.utc %>
-            <span style="color: var(--scheduled-color); font-weight: bold;">Scheduled</span>
-          <% elsif !finalized %>
-            <span style="color: var(--scheduled-color); font-weight: bold;">In progress</span>
-          <% elsif attended %>
-            <span style="color: var(--present-color); font-weight: bold;">Present</span>
-          <% elsif excused && required %>
-            <span style="color: var(--partial-color); font-weight: bold;">Excused</span>
-          <% elsif !required %>
-            <span style="color: #888;">Optional</span>
-          <% else %>
-            <span style="color: var(--missing-color); font-weight: bold;">Absent</span>
-          <% end %>
-        </td>
-        <td><%= optional ? "Optional" : "Required" %></td>
-      </tr>
-    <% end %>
+          <% if day[:visits].any? %>
+            <details><summary>Visits</summary><% day[:visits].each do |v| %><div><%= v.time_in.in_time_zone(USER_TIME_ZONE).strftime("%-l:%M %p") %> –
+              <%= v.missed_checkout ? "Missed checkout" : (v.time_out&.in_time_zone(USER_TIME_ZONE)&.strftime("%-l:%M %p") || "Signed in") %></div><% end %></details>
+          <% end %></td>
+        <td><%= Attendance.hours(day[:project]) %></td>
+        <% if report.hours? %><td><%= day[:missing_schedule] ? "Unknown" : (day[:pending] ? "Pending" : Attendance.hours(day[:missed])) %></td><% end %></tr>
+    <% end %></tbody>
   </table>
-
   <h3>Event Attendance</h3>
   <table class="table table-striped table-bordered table-condensed">
     <thead>
@@ -111,8 +71,10 @@
     </thead>
     <tbody>
       <% @attendance_events.each do |event| %>
-        <% present = @event_check_ins_by_event_id.key?(event.id) %>
-        <% excused = !present && @excused_event_ids.include?(event.id) %>
+        <% check_in = @event_check_ins_by_event_id[event.id] %>
+        <% suspended = event.excused_by_suspension?(@student, check_in) %>
+        <% present = check_in && !suspended %>
+        <% excused = suspended || (!present && @excused_event_ids.include?(event.id)) %>
         <% in_progress = !present && !excused && event.open_on?(user_time_zone.now.to_date) %>
         <tr class="<%= "error" unless present || excused || in_progress %>">
           <td><%= event.date.strftime("%m/%d/%Y") %></td>

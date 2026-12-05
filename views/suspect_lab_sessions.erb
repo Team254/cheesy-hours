@@ -7,7 +7,7 @@
         <th>Student</th>
         <th>Time In</th>
         <th>Time Out</th>
-        <th>Project Hours</th>
+        <th>Visit length (hours)</th>
         <th>Signed Out By</th>
         <th>Excluded From Total</th>
         <th>Notes</th>
@@ -46,7 +46,7 @@
         <th>Join Date</th>
         <th>Time In</th>
         <th>Time Out</th>
-        <th>Project Hours</th>
+        <th>Visit length (hours)</th>
         <th>Notes</th>
       </tr>
       <% LabSession.all.select { |s| s.student && s.student.counted_before_join_date?(s.time_in) }.

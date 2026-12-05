@@ -1,3 +1,4 @@
+<% legacy_checkout = !Attendance.active? && @user && @user.has_permission?("HOURS_VIEW") %>
 <h4>Currently signed in</h4>
 <table class="table table-striped table-bordered table-condensed">
   <tr>
@@ -7,7 +8,7 @@
       <th>Student ID</th>
     <% end %>
     <th>Time In</th>
-    <% if @user && (@user.has_permission?("HOURS_VIEW") || @user.has_permission?("HOURS_DELETE")) %>
+    <% if @user && (legacy_checkout || may_operate? || @user.has_permission?("HOURS_DELETE")) %>
       <th>Action</th>
     <% end %>
   </tr>
@@ -19,14 +20,17 @@
         <td><%= session.student_id %></td>
       <% end %>
       <td><%= session.time_in.in_time_zone(USER_TIME_ZONE).strftime("%D %l:%M %p") %></td>
-      <% if @user && (@user.has_permission?("HOURS_VIEW") || @user.has_permission?("HOURS_DELETE")) %>
+      <% if @user && (legacy_checkout || may_operate? || @user.has_permission?("HOURS_DELETE")) %>
         <td>
-          <% if @user.has_permission?("HOURS_VIEW") %>
+          <% if legacy_checkout %>
+            <a href="/lab_sessions/<%= session.id %>/sign_out" class="btn btn-primary btn-small">Sign Out</a>
+          <% elsif Attendance.active? && may_operate?(session.student) %>
             <span style="white-space: nowrap;">
-              <a href="/lab_sessions/<%= session.id %>/sign_out" class="btn btn-primary btn-small">Sign Out</a>
+              <a href="/lookup?student_id=<%= session.student_id %>" class="btn btn-primary btn-small">Sign Out</a>
             </span>
           <% end %>
-          <% if @user.has_permission?("HOURS_DELETE") %>
+          <% if Attendance.active? && !may_operate?(session.student) %><small>Mentor required</small><% end %>
+          <% if @user.has_permission?("HOURS_DELETE") && (!Attendance.active? || may_operate?(session.student)) %>
             <span style="white-space: nowrap;">
               <a href="/lab_sessions/<%= session.id %>/delete" class="btn btn-danger btn-small">Delete</a>
             </span>

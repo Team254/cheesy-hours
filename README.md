@@ -4,9 +4,14 @@ cheesy-hours
 Cheesy Hours is a project hour tracking app for the Bellarmine Robotics Lab. Team 254 uses it to track which students
 are currently in the lab, and how long in total they have spent there over the course of an FRC season.
 
-Students sign in upon arrival with their student IDs, but cannot sign out on their own. They must approach a mentor, who
-can sign them out by sending an SMS message containing their ID to a special phone number, or by logging into the web
-interface.
+Starting December 7, 2026 at midnight Pacific, mentors can sign any student in or out. Student Leaders and Student
+Admins can sign regular students in or out at the lab station. Schedule a start and end time for each build. An
+unclosed visit earns no hours at the end of its Pacific calendar day. Earlier confirmed visits retain their hours.
+The FRC site also supports checkout by registered mentors via SMS.
+
+For Fall 2026, the semester reports show both meeting credit and missed hours. From Spring 2027 onward they show
+missed hours. Optional builds contribute project hours. Missed hours come from required build time outside a
+student's confirmed visits. Mentors can start and lift a suspension on the student's profile.
 
 When logged in, students and mentors can view the leaderboard of students ranked by their total hours spent in the lab.
 
@@ -45,6 +50,14 @@ docker compose down
 
 Running `docker compose down --volumes` also deletes the local database and should only be used when a completely fresh
 database is wanted.
+
+## Production rollout
+
+Push the release to `master`, then run `./deploy --frc` and `./deploy --ftc`. Each deployment prepares its own
+database and restarts its own service. Preparation reads current program roles from Members and updates the
+leadership flags on existing roster records. Future roster reindexes also refresh roles. The app uses Pacific
+time for the station cutover and missed-checkout cutoff. The existing internal automatic-signout job handles
+older visits under the previous policy.
 
 ## Adapting for your team's use
 ### Prerequisites

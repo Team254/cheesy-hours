@@ -17,8 +17,7 @@
     <% end %>
     <hr>
   <% end %>
-  <% if @user %>
-    <% if @user.has_permission?("HOURS_SIGN_IN") %>
+  <% if !Attendance.active? && @user && @user.has_permission?("HOURS_SIGN_IN") %>
       <div class="row">
         <div class="span6">
           <h2>Sign in</h2>
@@ -28,6 +27,34 @@
         <p><input class="form-control input-lg text-input" name="student_id" placeholder="Student ID" <%= "autofocus" if @open_events.empty? %>></p>
         <button type="submit" class="btn btn-success btn-lg" id="scanSubmit">Sign in</button>
       </form>
+  <% elsif Attendance.active? && may_operate? %>
+    <h2>Sign in or out</h2>
+    <form action="/lookup" method="get" autocomplete="off">
+      <label for="student-id">Student name or ID</label>
+      <p><input id="student-id" class="text-input" name="student_id" list="student-options"
+                placeholder="Name, ID or last four digits" required></p>
+      <datalist id="student-options">
+        <% Student.order(:last_name, :first_name).each do |student| %>
+          <option value="<%= Rack::Utils.escape_html("#{student.first_name} #{student.last_name} (#{student.id})") %>"><%= student.leader ? "Leader" : "Student" %></option>
+        <% end %>
+      </datalist>
+      <button class="btn btn-primary" id="scanSubmit">Look up</button>
+    </form>
+    <% if @lookup_error %><p class="alert"><%= @lookup_error %></p><% end %>
+    <% if @target %>
+      <div class="alert <%= may_operate?(@target) ? 'alert-info' : '' %>">
+        <strong><%= Rack::Utils.escape_html("#{@target.first_name} #{@target.last_name}") %></strong> · <%= @target.leader ? "Leader" : "Student" %>
+        <% if may_manage_suspensions? %>
+          · <a href="/students/<%= @target.id %>">Student profile</a>
+          <% if @target.suspended_at?(Time.now.utc) %><p>On suspension. Project hours are paused.</p><% end %>
+        <% end %>
+        <% if may_operate?(@target) %>
+          <form method="post" action="<%= @visit ? "/lab_sessions/#{@visit.id}/sign_out" : "/signin" %>" style="margin:8px 0 0">
+            <input type="hidden" name="student_id" value="<%= @target.id %>">
+            <button class="btn btn-primary">Confirm <%= @visit ? "sign-out" : "sign-in" %></button>
+          </form>
+        <% else %><p>A mentor must sign leaders in or out.</p><% end %>
+      </div>
     <% end %>
   <% end %>
   <div id="signed-in-list" class="col-lg-4">

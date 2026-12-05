@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css?family=Open+Sans&display=swap');
+@font-face { font-family: "Open Sans"; src: url("open-sans.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
 
 :root {
     --excused-color: #ffba08;
@@ -93,15 +93,28 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
 }
 
 .container.container-wide {
-    width: 1200px;
+    width: min(1200px, calc(100% - 24px));
+    margin-inline: auto;
 }
 
+.calendar-tools, .calendar-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+.calendar-tools { gap: 8px 16px; margin-bottom: 8px; }
+.calendar-legend { align-items: stretch; }
+.calendar-legend table { max-width: 100%; }
+.calendar-legend tr { display: flex; flex-wrap: wrap; }
+.calendar-legend th { display: grid; align-items: center; }
+.container-wide form, .container-wide form > div { max-width: 100%; flex-wrap: wrap; }
 .navbar-inner {
     background: #fff;
     border: none;
     padding: 6px 18px;
     border-radius: 0;
-    height: 50px;
+    min-height: 50px;
     border-bottom: 2px solid #e8ecf4;
     box-shadow: none;
 }
@@ -118,6 +131,45 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
 .navbar .nav li.dropdown>.dropdown-toggle .caret {
     border-top-color: #8f9bb3;
     border-bottom-color: #8f9bb3;
+}
+
+@media (max-width: 1260px) {
+    .navbar-inner {
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        grid-template-areas: "logo brand account" "links links links";
+        align-items: center;
+    }
+
+    .navbar-inner::before,
+    .navbar-inner::after {
+        display: none;
+    }
+
+    .navbar-inner > a:first-child { grid-area: logo; }
+    .navbar-inner > .brand { grid-area: brand; justify-self: start; }
+    .navbar-inner > .pull-right { grid-area: account; justify-self: end; }
+    .navbar-inner > .nav {
+        grid-area: links;
+        display: flex;
+        flex-wrap: wrap;
+        margin: 0;
+    }
+
+    .navbar-inner .nav > li > a,
+    .navbar-inner .brand {
+        margin-top: 0;
+    }
+}
+
+@media (max-width: 650px) {
+    .navbar-inner {
+        grid-template-columns: auto 1fr;
+        grid-template-areas: "logo brand" "links links" "account account";
+        padding-inline: 8px;
+    }
+    .navbar-inner .nav > li > a { padding: 8px; }
+    .navbar-inner > .pull-right { max-width: 100%; }
 }
 
 #logo {
@@ -205,6 +257,16 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
         var(--color-a);
 }
 
+.missed-checkout {
+    background: repeating-linear-gradient(135deg, #f4e8cc 0 7px, #dbc69b 7px 9px);
+}
+
+th.missed-checkout {
+    color: #483e2a;
+    padding: 0 8px;
+    white-space: nowrap;
+}
+
 .stripe-bg {
     background: repeating-linear-gradient(216deg,
         var(--color-a),
@@ -265,8 +327,35 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
     left: 0;
     z-index: 3;
     flex: none;
-    width: 530px;
+    width: clamp(360px, 44vw, 530px);
     background-color: #fff;
+}
+
+#calendar-names-column .student-table {
+    table-layout: fixed;
+    width: 100%;
+}
+.student-table th { text-align: center; }
+.student-table th:nth-child(1) { width: 17%; }
+.student-table th:nth-child(2) { width: 20%; }
+.student-table th.student-id { width: 22%; max-width: 85px; }
+.student-table td {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.compact-student-id { display: none; }
+.student-table .calendar-missed { line-height: 15px; }
+.calendar-missed small { display: block; color: #485468; }
+
+@media (max-width: 700px) {
+    #calendar-names-column { width: clamp(210px, 52vw, 345px); }
+    .student-table { font-size: 13px; }
+    .student-table th:nth-child(1) { width: 22%; }
+    .student-table th:nth-child(2) { width: 29%; }
+    .student-table .student-id { display: none; }
+    .student-table td { line-height: 15px; }
+    .compact-student-id { display: block; color: #596575; }
 }
 
 #calendar-names-column .student-table,
@@ -343,7 +432,6 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
     display: table;
 }
 
-@import url('https://fonts.googleapis.com/css?family=Open+Sans:300&display=swap');
 
 @media only screen and (max-width: 768px) {
     .container {

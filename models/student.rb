@@ -6,6 +6,7 @@
 class Student < Sequel::Model
   unrestrict_primary_key
   one_to_many :lab_sessions
+  one_to_many :suspensions, class: :StudentSuspension, order: :starts_at
   one_to_many :excused_sessions
   one_to_many :event_check_ins
   one_to_many :event_excusals
@@ -32,28 +33,39 @@ class Student < Sequel::Model
     end
   end
 
+  def suspended_at?(time)
+    suspensions.any? { |period| period.covers?(time) }
+  end
+
+  def suspended_seconds_between(first, last)
+    suspensions.sum { |period| period.seconds_between(first, last) }
+  end
+
+  def credited_visit_seconds(visit)
+    return 0 if !visit.time_out || visit.time_out <= visit.time_in || visit.excluded_from_total || counted_before_join_date?(visit.time_in)
+    visit.time_out - visit.time_in - suspended_seconds_between(visit.time_in, visit.time_out)
+  end
+
   def project_hours
-    countable_lab_sessions.inject(0) do |sum, session|
-      sum + session.duration_hours
-    end
+    lab_sessions.sum { |visit| credited_visit_seconds(visit) } / 3600.0
   end
 
   def week_hours(week)
     lab_sessions.reject { |session| session.time_out.nil? || counted_before_join_date?(session.time_in) }.select do |session|
       session.time_in >= week[:start] && session.time_in < week[:end]
     end.inject(0) do |sum, session|
-      sum + session.duration_hours
+      sum + credited_visit_seconds(session) / 3600.0
     end
   end
 
   def total_sessions_attended
-    countable_lab_sessions.inject(0) do |sum, session|
-      sum + 1
+    countable_lab_sessions.count do |visit|
+      visit.time_out == visit.time_in ? !suspended_at?(visit.time_in) : credited_visit_seconds(visit).positive?
     end
   end
 
-  def project_seconds_between(starts_at, ends_at)
-    intervals = countable_lab_sessions
+  def project_seconds_between(starts_at, ends_at, visits = countable_lab_sessions)
+    intervals = visits
                 .map { |session| [[session.time_in, starts_at].max, [session.time_out, ends_at].min] }
                 .select { |interval_start, interval_end| interval_start < interval_end }
                 .sort_by(&:first)
@@ -64,7 +76,7 @@ class Student < Sequel::Model
         merged.last[1] = [merged.last.last, interval.last].max
       end
     end
-    merged_intervals.inject(0) { |total, interval| total + (interval.last - interval.first) }
+    merged_intervals.sum { |first, last| last - first - suspended_seconds_between(first, last) }
   end
 
   def attended_timed_build?(starts_at, ends_at, current_time = Time.now.utc)

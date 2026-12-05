@@ -7,6 +7,10 @@ class LabSession < Sequel::Model
   many_to_one :student
   many_to_one :mentor
 
+  def self.open_visits
+    where(time_out: nil, missed_checkout: false)
+  end
+
   def duration_hours
     time_out.nil? ? 0 : (time_out - time_in) / 3600
   end
