@@ -2,7 +2,7 @@
 
 :root {
     --excused-color: #ffba08;
-    --partial-color: #f48c06;
+    --excused-stripe-color: #f48c06;
     --present-color: #39ad4d;
     --missing-color: #d00000;
     --scheduled-color: #8f9bb3;
@@ -257,12 +257,14 @@ table.column-based tr:not(.row-based) th:not(.row-based) {
         var(--color-a);
 }
 
+.calendar-present { background-color: var(--present-color); }
+
 .missed-checkout {
-    background: repeating-linear-gradient(135deg, #f4e8cc 0 7px, #dbc69b 7px 9px);
+    background: repeating-linear-gradient(135deg, var(--present-color) 0 7px, #278438 7px 9px);
 }
 
 th.missed-checkout {
-    color: #483e2a;
+    color: white;
     padding: 0 8px;
     white-space: nowrap;
 }

@@ -56,11 +56,10 @@
       <thead>
          <tr>
             <th style="width:70px; height:34px; text-align: center; background-color: var(--missing-color); color: White">Absent</th>
-            <th style="width:70px; height:34px; text-align: center; background-color: var(--partial-color); color: White">Partial</th>
             <th class="missed-checkout">Missed checkout</th>
             <th style="width:70px; height:34px; text-align: center; background-color: var(--present-color); color: White">Present</th>
             <th style="width:70px; height:34px; text-align: center; background-color: var(--excused-color)">Optional</th>
-            <th class="stripe-bg" style="width:70px; height:34px; --color-a: var(--excused-color); --color-b: var(--partial-color); text-align: center;">Excused</th>
+            <th class="stripe-bg" style="width:70px; height:34px; --color-a: var(--excused-color); --color-b: var(--excused-stripe-color); text-align: center;">Excused</th>
             <th style="width:70px; height:34px; text-align: center; background-color: var(--scheduled-color); color: White">Scheduled</th>
             <th class="stripe-bg" style="width:120px; height:34px; white-space: nowrap; --color-a: var(--scheduled-color); --color-b: #657086; text-align: center; color: White;">Future excused</th>
             <th class="cross-bg" style="width:70px; height:34px; --color-a: #ffffff; --color-b: var(--not-yet-joined-color); text-align: center; border-top-right-radius: 4px; border-bottom-right-radius: 4px;">N/A</th>
@@ -145,13 +144,12 @@
                    <% student_id = student.id; build_date = build_day[:build_date]; day = days[student_id][build_date] %>
                    <% session_id = day[:visits].last&.id; required = build_day[:optional] == 1 ? 0 : 1 %>
                    <% may_change_visit = !Attendance.active? || may_operate?(student) %>
-                   <% attended = (report.hours? ? day[:status] == "Present" : day[:meeting] == "Credited") ? 1 : 0; finalized = day[:pending] ? 0 : 1 %>
-                   <% signed_in = day[:status] == "Signed in" ? 1 : 0; excused = day[:excused] ? 1 : 0; not_yet_joined = day[:before_join] ? 1 : 0 %>
+                   <% excused = day[:excused] ? 1 : 0; not_yet_joined = day[:before_join] ? 1 : 0 %>
                    <% excusable = required == 1 && excused != 1 && not_yet_joined != 1 && !day[:fully_excused] %>
                    <% description = ["#{Attendance.hours(day[:project])} project hours"] %>
                    <% description << "Meeting credit: #{day[:meeting]}" if report.meetings? %>
                    <% if report.hours? %>
-                     <% description << day[:status] << (day[:missing_schedule] ? "Missed hours unknown" : (day[:pending] ? "Hours pending" : "#{Attendance.hours(day[:missed])} missed hours")) %>
+                     <% description << (session_id && ["Partial", "Absent"].include?(day[:status]) ? "Present" : day[:status]) << (day[:missing_schedule] ? "Missed hours unknown" : (day[:pending] ? "Hours pending" : "#{Attendance.hours(day[:missed])} missed hours")) %>
                      <% description << "#{Attendance.hours(day[:excused_seconds])} hours excused" if day[:excused_seconds].to_i.positive? %>
                    <% end %>
                    <% description = description.join(" · ") %>
@@ -159,12 +157,8 @@
                    <% if can_partially_excuse && build_day[:starts_at] && build_day[:ends_at] && !day[:before_join] && !day[:fully_excused] %>
                      <% cell_selection_attributes << %( data-excusal-start="#{build_day[:starts_at].in_time_zone(USER_TIME_ZONE).strftime("%H:%M")}") %>
                    <% end %>
-                  <% if not_yet_joined == 1 %>
-                     <td <%= cell_selection_attributes %> style="--color-a: #ffffff; --color-b: var(--not-yet-joined-color); min-width:50px; height:30px;" class="cross-bg" title="Not on the team yet"></td>
-                  <% elsif day[:fully_excused] %>
-                     <td <%= cell_selection_attributes %> class="stripe-bg" style="--color-a: var(--excused-color); --color-b: var(--partial-color);" title="<%= description %>"></td>
-                  <% elsif day[:status] == "Missed checkout" %>
-                     <td <%= cell_selection_attributes %> class="missed-checkout" title="<%= description %>">
+                  <% if session_id %>
+                     <td <%= cell_selection_attributes %> class="<%= day[:status] == "Missed checkout" ? "missed-checkout" : "calendar-present" %>" title="<%= description %>">
                         <ul class="dropdown-menu">
                           <% if may_change_visit && can_edit_hours %><li><a href="/lab_sessions/<%= session_id %>/edit">Edit Lab Session</a></li><% end %>
                           <% if may_change_visit && @user.has_permission?("HOURS_DELETE") %><li><a href="/lab_sessions/<%= session_id %>/delete">Delete Lab Session</a></li><% end %>
@@ -172,10 +166,12 @@
                           <% if can_edit_hours && excusable %><li><a class="calendar-excuse-link" data-student-id="<%= student_id %>" data-date="<%= build_date %>" href="/students/<%= student_id %>/mark_excused?date=<%= build_date %>">Excuse Student</a></li><% end %>
                         </ul>
                      </td>
-                  <% elsif finalized == 0 %>
-                     <% if signed_in == 1 %>
-                     <td <%= cell_selection_attributes %> style="background-color: var(--partial-color); min-width:50px; height:30px;" title="Currently signed in; attendance pending">
-                     <% elsif excused == 1 && required == 1 %>
+                  <% elsif not_yet_joined == 1 %>
+                     <td <%= cell_selection_attributes %> style="--color-a: #ffffff; --color-b: var(--not-yet-joined-color); min-width:50px; height:30px;" class="cross-bg" title="Not on the team yet"></td>
+                  <% elsif day[:fully_excused] %>
+                     <td <%= cell_selection_attributes %> class="stripe-bg" style="--color-a: var(--excused-color); --color-b: var(--excused-stripe-color);" title="<%= description %>"></td>
+                  <% elsif day[:pending] %>
+                     <% if excused == 1 && required == 1 %>
                      <td <%= cell_selection_attributes %> style="--color-a: var(--scheduled-color); --color-b: #657086; min-width:50px; height:30px;" class="stripe-bg" title="Excused from scheduled build">
                      <% else %>
                      <td <%= cell_selection_attributes %> style="background-color: var(--scheduled-color); min-width:50px; height:30px;" title="Scheduled; attendance pending">
@@ -190,64 +186,23 @@
                         </ul>
                         <% end %>
                      </td>
-                  <% elsif (attended == 1) %>
-                     <td <%= cell_selection_attributes %> title="<%= description %>" style="background-color: var(--present-color); min-width:50px; height:30px;">
-                        <% if @user.has_permission?("HOURS_EDIT") || @user.has_permission?("HOURS_DELETE") %>
-                        <ul class="dropdown-menu">
-                           <% if may_change_visit && @user.has_permission?("HOURS_EDIT") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/edit">Edit Lab Session</a></li>
-                           <% end %>
-                           <% if may_change_visit && @user.has_permission?("HOURS_DELETE") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/delete" class="text-error">Delete Lab Session</a></li>
-                           <% end %>
-                        </ul>
-                        <% end %>
-                     </td>
                   <% elsif (excused == 1 && required == 1) %>
-                     <td <%= cell_selection_attributes %> style="--color-a: var(--excused-color); --color-b: var(--partial-color); min-width:50px; height:30px;" class="stripe-bg">
+                     <td <%= cell_selection_attributes %> style="--color-a: var(--excused-color); --color-b: var(--excused-stripe-color); min-width:50px; height:30px;" class="stripe-bg">
                         <% if @user.has_permission?("HOURS_EDIT") %>
                         <ul class="dropdown-menu">
                            <li><a class="calendar-unexcuse-link" data-student-id="<%=student_id%>" data-date="<%=build_date%>" href="/students/<%=student_id%>/excusals/<%=build_date%>/delete">Unexcuse</a></li>
                         </ul>
                         <% end %>
                      </td>
-                  <% elsif (!(required == 1)) %>
-                     <td <%= cell_selection_attributes %> title="<%= description %>" style="background-color: var(--excused-color); min-width:50px; height:30px;">
-                        <% if @user.has_permission?("HOURS_EDIT") || (session_id && @user.has_permission?("HOURS_DELETE")) %>
-                        <ul class="dropdown-menu">
-                           <% if session_id %>
-                              <% if may_change_visit && @user.has_permission?("HOURS_EDIT") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/edit">Edit Lab Session</a></li>
-                              <% end %>
-                              <% if may_change_visit && @user.has_permission?("HOURS_DELETE") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/delete" class="text-error">Delete Lab Session</a></li>
-                              <% end %>
-                           <% else %>
-                           <% if may_change_visit %>
-                           <li><a href="/students/<%=student_id%>/new_lab_session?date=<%=build_date%>">Add Lab Session</a></li>
-                           <% end %>
-                           <% end %>
-                        </ul>
-                        <% end %>
-                     </td>
                   <% else %>
-                     <td <%= cell_selection_attributes %> title="<%= description %>" style="background-color: <%= session_id ? "var(--partial-color)" : "var(--missing-color)" %>; min-width:50px; height:30px;">
-                        <% if @user.has_permission?("HOURS_EDIT") || (session_id && @user.has_permission?("HOURS_DELETE")) %>
+                     <td <%= cell_selection_attributes %> title="<%= description %>" style="background-color: var(<%= required == 1 ? "--missing-color" : "--excused-color" %>); min-width:50px; height:30px;">
+                        <% if can_edit_hours %>
                         <ul class="dropdown-menu">
-                           <% if session_id %>
-                              <% if may_change_visit && @user.has_permission?("HOURS_EDIT") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/edit">Edit Lab Session</a></li>
-                              <% end %>
-                           <% else %>
                            <% if may_change_visit %>
                            <li><a href="/students/<%=student_id%>/new_lab_session?date=<%=build_date%>">Add Lab Session</a></li>
                            <% end %>
-                           <% end %>
-                           <% if @user.has_permission?("HOURS_EDIT") %>
+                           <% if excusable %>
                            <li><a class="calendar-excuse-link" data-student-id="<%=student_id%>" data-date="<%=build_date%>" href="/students/<%=student_id%>/mark_excused?date=<%=build_date%>">Excuse Student</a></li>
-                           <% end %>
-                           <% if may_change_visit && session_id && @user.has_permission?("HOURS_DELETE") %>
-                           <li><a href="/lab_sessions/<%=session_id%>/delete" class="text-error">Delete Lab Session</a></li>
                            <% end %>
                         </ul>
                         <% end %>
