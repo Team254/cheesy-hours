@@ -1,6 +1,7 @@
 require "active_support/time"
 
 module Attendance
+  SIGN_IN_BUFFER = 10.minutes
   CUTOVER = Time.find_zone!("America/Los_Angeles").local(2026, 12, 7).utc.freeze
   LEADERSHIP_ROLES = %w[STUDENT_LEADER STUDENT_ADMIN].freeze
   MENTOR_ROLES = %w[MENTOR MENTOR_ADMIN].freeze
@@ -66,7 +67,7 @@ module Attendance
       visits = proc do |ds|
         ds.where { time_in < finish }.where(Sequel.|(Sequel[:time_in] >= first, Sequel[:time_out] > first))
       end
-      Student.eager(:suspensions, :excused_sessions, lab_sessions: visits)
+      Student.eager(:suspensions, :excused_sessions, :meeting_excusals, lab_sessions: visits)
     end
 
     def days_for(student)
@@ -108,6 +109,13 @@ module Attendance
 
   module_function
 
+  def leader_signed_in?(student_id, now: Time.now.utc, lock: false)
+    midnight = now.in_time_zone(USER_TIME_ZONE).beginning_of_day.utc
+    visits = LabSession.open_visits.where(student_id: student_id, time_in: midnight..now)
+    visits = visits.for_update if lock
+    !visits.get(:id).nil?
+  end
+
   def checkable_visits(now)
     return LabSession.open_visits unless active?(now)
     midnight = now.in_time_zone(USER_TIME_ZONE).beginning_of_day.utc
@@ -144,30 +152,36 @@ module Attendance
     first = timed ? build.starts_at : build.date.in_time_zone(USER_TIME_ZONE)
     last = timed ? build.ends_at : first.tomorrow
     suspended = student.suspended_seconds_between(first, last)
-    suspension_excused = suspended.positive? && (!timed || suspended >= last - first)
+    excused_seconds = timed ? student.excused_seconds_between(first, last) : suspended
+    fully_excused = excused_seconds.positive? && (!timed || excused_seconds >= last - first)
     pending = open || (timed ? build.ends_at > now : build.date > now.in_time_zone(USER_TIME_ZONE).to_date)
-    pending = false if suspension_excused
-    scheduled = timed ? (build.ends_at - build.starts_at - suspended).to_i : 0
+    pending = false if fully_excused
+    scheduled = timed ? (last - first - excused_seconds).to_i : 0
     credit = timed ? student.project_seconds_between(build.starts_at, build.ends_at, closed_visits) : 0
     project = visits.sum { |visit| student.credited_visit_seconds(visit) }
-    missed = (excused || suspension_excused || before_join || pending || build.optional) ? 0 : [scheduled - credit, 0].max
+    missed = 0
+    if timed && !excused && !fully_excused && !before_join && !pending && !build.optional
+      counted_from = [first + SIGN_IN_BUFFER, last].min
+      required = last - counted_from - student.excused_seconds_between(counted_from, last)
+      missed = [required - student.project_seconds_between(counted_from, last, closed_visits), 0].max
+    end
     status = if before_join then "N/A"
-             elsif suspension_excused then "Excused"
+             elsif fully_excused then "Excused"
              elsif missed_checkout then "Missed checkout"
              elsif open then "Signed in"
              elsif pending then (!timed || now < build.starts_at ? "Scheduled" : "In progress")
              elsif excused && !build.optional then "Excused"
              elsif build.optional then "Optional"
              elsif !timed then "Time needed"
+             elsif credit.zero? then "Absent"
              elsif missed.zero? then "Present"
-             elsif credit.positive? then "Partial"
-             else "Absent"
+             else "Partial"
              end
     {date: build.date, visits: visits, scheduled: scheduled, credit: credit, project: project,
      missed: missed, status: status, pending: pending, excused: excused, before_join: before_join,
-     suspension_overlap: suspended.positive?, suspension_excused: suspension_excused,
-     excused_seconds: timed ? suspended : nil,
-     missing_schedule: !timed && !excused && !suspension_excused && !before_join && !build.optional && !pending}
+     suspension_overlap: suspended.positive?, fully_excused: fully_excused,
+     excused_seconds: timed ? excused_seconds : nil,
+     missing_schedule: !timed && !excused && !fully_excused && !before_join && !build.optional && !pending}
   end
 
   def totals(days)

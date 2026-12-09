@@ -8,6 +8,7 @@ class Student < Sequel::Model
   one_to_many :lab_sessions
   one_to_many :suspensions, class: :StudentSuspension, order: :starts_at
   one_to_many :excused_sessions
+  one_to_many :meeting_excusals, eager: :scheduled_build_day, order: :starts_at
   one_to_many :event_check_ins
   one_to_many :event_excusals
   many_to_many :events, join_table: :event_check_ins
@@ -43,7 +44,14 @@ class Student < Sequel::Model
 
   def credited_visit_seconds(visit)
     return 0 if !visit.time_out || visit.time_out <= visit.time_in || visit.excluded_from_total || counted_before_join_date?(visit.time_in)
-    visit.time_out - visit.time_in - suspended_seconds_between(visit.time_in, visit.time_out)
+    visit.time_out - visit.time_in - excused_seconds_between(visit.time_in, visit.time_out)
+  end
+
+  def excused_seconds_between(first, last)
+    return suspended_seconds_between(first, last) if meeting_excusals.empty?
+    intervals = suspensions.map { |period| [period.starts_at, period.ends_at || last] }
+    intervals.concat(meeting_excusals.filter_map(&:interval))
+    merged_overlaps(first, last, intervals).sum { |start, finish| finish - start }
   end
 
   def project_hours
@@ -65,21 +73,30 @@ class Student < Sequel::Model
   end
 
   def project_seconds_between(starts_at, ends_at, visits = countable_lab_sessions)
-    intervals = visits
-                .map { |session| [[session.time_in, starts_at].max, [session.time_out, ends_at].min] }
-                .select { |interval_start, interval_end| interval_start < interval_end }
-                .sort_by(&:first)
-    merged_intervals = intervals.each_with_object([]) do |interval, merged|
+    intervals = visits.map { |visit| [visit.time_in, visit.time_out] }
+    merged_overlaps(starts_at, ends_at, intervals).sum do |first, last|
+      last - first - excused_seconds_between(first, last)
+    end
+  end
+
+  def attended_timed_build?(starts_at, ends_at, current_time = Time.now.utc)
+    current_time >= ends_at && project_seconds_between(starts_at, ends_at) * 3 >= (ends_at - starts_at) * 2
+  end
+
+  private
+
+  def merged_overlaps(first, last, intervals)
+    overlaps = intervals.filter_map do |start, finish|
+      start = [start, first].max
+      finish = [finish, last].min
+      [start, finish] if start < finish
+    end
+    overlaps.sort_by(&:first).each_with_object([]) do |interval, merged|
       if merged.empty? || interval.first > merged.last.last
         merged << interval
       else
         merged.last[1] = [merged.last.last, interval.last].max
       end
     end
-    merged_intervals.sum { |first, last| last - first - suspended_seconds_between(first, last) }
-  end
-
-  def attended_timed_build?(starts_at, ends_at, current_time = Time.now.utc)
-    current_time >= ends_at && project_seconds_between(starts_at, ends_at) * 3 >= (ends_at - starts_at) * 2
   end
 end

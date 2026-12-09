@@ -49,7 +49,7 @@
         <td><%= build.optional ? "Optional" : "Required" %></td>
         <% if report.meetings? %><td><%= day[:meeting] %></td><% end %>
         <td><% if report.hours? %><strong style="color:<%= Attendance.color(day[:status]) %>"><%= day[:status] %></strong><% elsif day[:visits].empty? %>—<% end %>
-          <% if report.hours? && day[:suspension_overlap] && !day[:suspension_excused] %>
+          <% if report.hours? && day[:excused_seconds].to_i.positive? && !day[:fully_excused] %>
             <div><%= Attendance.hours(day[:excused_seconds]) %> hours excused</div>
           <% end %>
           <% if day[:visits].any? %>

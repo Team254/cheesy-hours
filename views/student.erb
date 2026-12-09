@@ -14,7 +14,7 @@
       <% active = @student.suspensions.find { |period| period.ends_at.nil? } %>
       <h3>Attendance status</h3>
       <form method="post" action="/students/<%= @student.id %>/suspensions<%= "/#{active.id}/end" if active %>">
-        <input type="hidden" name="token" value="<%= session[:suspension_token] %>">
+        <input type="hidden" name="token" value="<%= session[:attendance_token] %>">
         <% if active %>
           <p><strong>On suspension</strong> since <%= active.starts_at.in_time_zone(USER_TIME_ZONE).strftime("%b %-d, %Y at %-l:%M %p %Z") %>. Meetings are excused and project hours are paused.</p>
           <button type="submit" class="btn btn-primary">Lift suspension</button>
@@ -30,6 +30,29 @@
             <li><%= period.starts_at.in_time_zone(USER_TIME_ZONE).strftime("%b %-d, %Y, %-l:%M %p %Z") %> – <%= period.ends_at.in_time_zone(USER_TIME_ZONE).strftime("%b %-d, %Y, %-l:%M %p %Z") %></li>
           <% end %>
         </ul></details>
+      <% end %>
+    <% end %>
+    <% if may_manage_meeting_excusals? %>
+      <h3>Excuse time during a build</h3>
+      <p>Project hours and missed hours both pause during the excused time.</p>
+      <form method="post" action="/students/<%= @student.id %>/meeting_excusals">
+        <input type="hidden" name="token" value="<%= session[:attendance_token] %>">
+        <label for="meeting-date">Scheduled build date</label>
+        <input id="meeting-date" name="date" type="date" required>
+        <label for="excused-start">Start time (Pacific)</label>
+        <input id="excused-start" name="start_time" type="time" required>
+        <label for="excused-minutes">Duration in minutes</label>
+        <input id="excused-minutes" name="minutes" type="number" min="1" max="1440" required>
+        <div><button type="submit" class="btn btn-primary">Excuse time</button></div>
+      </form>
+      <% @student.meeting_excusals.each do |period| %>
+        <form method="post" action="/students/<%= @student.id %>/meeting_excusals/<%= period.id %>/delete">
+          <input type="hidden" name="token" value="<%= session[:attendance_token] %>">
+          <%= period.date.strftime("%b %-d, %Y") %> ·
+          <%= period.starts_at.in_time_zone(USER_TIME_ZONE).strftime("%-l:%M %p") %> –
+          <%= period.ends_at.in_time_zone(USER_TIME_ZONE).strftime("%-l:%M %p %Z") %>
+          <button type="submit" class="btn btn-small">Remove excused time</button>
+        </form>
       <% end %>
     <% end %>
     <h3>Lab sessions</h3>
@@ -57,7 +80,7 @@
           <td><%= session.mentor ? "#{session.mentor.first_name} #{session.mentor.last_name}" :
               session.mentor_name %></td>
           <td>
-            <% paused = session.time_out && @student.suspended_seconds_between(session.time_in, session.time_out) %>
+            <% paused = session.time_out && @student.excused_seconds_between(session.time_in, session.time_out) %>
             <% if session.excluded_from_total %>Yes
             <% elsif paused && paused.positive? %><%= paused >= session.time_out - session.time_in ? "Yes" : "Partially" %> (<%= Attendance.hours(paused) %> hours excused)
             <% else %>No<% end %>

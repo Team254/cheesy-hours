@@ -8,6 +8,7 @@
 <% semester_name = @semester.capitalize %>
 <% hide_optional = @hide_optional ? 1 : 0 %>
 <% can_edit_hours = @user.has_permission?("HOURS_EDIT") %>
+<% can_partially_excuse = may_manage_meeting_excusals? %>
 <% can_delete_build_days = @user.has_permission?("DATABASE_ADMIN") %>
 <% report = Attendance::SemesterReport.new(@semester_start, @semester_end) %>
 <% students = report.students.order(:last_name, :first_name).all %>
@@ -146,18 +147,21 @@
                    <% may_change_visit = !Attendance.active? || may_operate?(student) %>
                    <% attended = (report.hours? ? day[:status] == "Present" : day[:meeting] == "Credited") ? 1 : 0; finalized = day[:pending] ? 0 : 1 %>
                    <% signed_in = day[:status] == "Signed in" ? 1 : 0; excused = day[:excused] ? 1 : 0; not_yet_joined = day[:before_join] ? 1 : 0 %>
-                   <% excusable = required == 1 && excused != 1 && not_yet_joined != 1 && !day[:suspension_excused] %>
+                   <% excusable = required == 1 && excused != 1 && not_yet_joined != 1 && !day[:fully_excused] %>
                    <% description = ["#{Attendance.hours(day[:project])} project hours"] %>
                    <% description << "Meeting credit: #{day[:meeting]}" if report.meetings? %>
                    <% if report.hours? %>
                      <% description << day[:status] << (day[:missing_schedule] ? "Missed hours unknown" : (day[:pending] ? "Hours pending" : "#{Attendance.hours(day[:missed])} missed hours")) %>
-                     <% description << "#{Attendance.hours(day[:excused_seconds])} hours excused" if day[:suspension_overlap] && day[:excused_seconds] %>
+                     <% description << "#{Attendance.hours(day[:excused_seconds])} hours excused" if day[:excused_seconds].to_i.positive? %>
                    <% end %>
                    <% description = description.join(" · ") %>
                    <% cell_selection_attributes = %(data-student-id="#{student_id}" data-date="#{build_date}" data-excusable="#{excusable ? 1 : 0}" data-excused="#{excused == 1 ? 1 : 0}" aria-label="#{description}") %>
+                   <% if can_partially_excuse && build_day[:starts_at] && build_day[:ends_at] && !day[:before_join] && !day[:fully_excused] %>
+                     <% cell_selection_attributes << %( data-excusal-start="#{build_day[:starts_at].in_time_zone(USER_TIME_ZONE).strftime("%H:%M")}") %>
+                   <% end %>
                   <% if not_yet_joined == 1 %>
                      <td <%= cell_selection_attributes %> style="--color-a: #ffffff; --color-b: var(--not-yet-joined-color); min-width:50px; height:30px;" class="cross-bg" title="Not on the team yet"></td>
-                  <% elsif day[:suspension_excused] %>
+                  <% elsif day[:fully_excused] %>
                      <td <%= cell_selection_attributes %> class="stripe-bg" style="--color-a: var(--excused-color); --color-b: var(--partial-color);" title="<%= description %>"></td>
                   <% elsif day[:status] == "Missed checkout" %>
                      <td <%= cell_selection_attributes %> class="missed-checkout" title="<%= description %>">
@@ -309,6 +313,30 @@
    </form>
 </div>
 <% end %>
+<% if can_partially_excuse %>
+<div id="partial-excuse-modal" class="modal hide fade" tabindex="-1" role="dialog" aria-labelledby="partial-excuse-title">
+   <form method="post" style="margin: 0;">
+      <div class="modal-header">
+         <button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button>
+         <h3 id="partial-excuse-title">Partially excuse</h3>
+      </div>
+      <div class="modal-body">
+         <p id="partial-excuse-meeting"></p>
+         <input type="hidden" name="token" value="<%= session[:attendance_token] %>">
+         <input type="hidden" name="date">
+         <label for="partial-excuse-start">Start time (Pacific)</label>
+         <input id="partial-excuse-start" name="start_time" type="time" required>
+         <label for="partial-excuse-minutes">Duration in minutes</label>
+         <input id="partial-excuse-minutes" name="minutes" type="number" min="1" max="1440" required>
+         <div class="alert alert-error hide" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+         <button type="button" class="btn" data-dismiss="modal">Cancel</button>
+         <button type="submit" class="btn btn-success">Save</button>
+      </div>
+   </form>
+</div>
+<% end %>
 <ul id="calendar-context-menu" class="dropdown-menu"></ul>
 <script>
     var $calendarScrollBox = $('#calendar-scroll-box');
@@ -385,6 +413,37 @@
     }
 
     var $excuseModal = $('#excuse-modal');
+    var $partialModal = $('#partial-excuse-modal');
+    var $partialForm = $partialModal.find('form');
+
+    function openPartialExcuseModal($cell) {
+        var studentId = $cell.attr('data-student-id');
+        var date = $cell.attr('data-date');
+        $partialForm[0].reset();
+        $partialForm.attr('action', '/students/' + studentId + '/meeting_excusals');
+        $partialForm.find('[name="date"]').val(date);
+        $('#partial-excuse-meeting').text(studentNameForId(studentId) + ' · ' + date);
+        $('#partial-excuse-start').val($cell.attr('data-excusal-start'));
+        $partialForm.find('.alert-error').addClass('hide').text('');
+        $partialForm.find('[type="submit"]').prop('disabled', false).text('Save');
+        $partialModal.modal('show');
+    }
+
+    $partialForm.on('submit', function (event) {
+        event.preventDefault();
+        submitCalendarChangeInModal({
+            url: this.action,
+            data: { date: this.elements.date.value, start_time: this.elements.start_time.value,
+                    minutes: this.elements.minutes.value, token: this.elements.token.value },
+            $modal: $partialModal,
+            $submitButton: $partialForm.find('[type="submit"]'),
+            $error: $partialForm.find('.alert-error'),
+            idleLabel: 'Save',
+            pendingLabel: 'Saving...',
+            fallbackErrorMessage: 'Could not save the partial excusal.'
+        });
+    });
+
     var $excuseSaveButton = $('#excuse-save');
     var $excuseError = $('#excuse-error');
     var excuseStudentId = null;
@@ -583,7 +642,15 @@
         if (canEditHours && $cell.hasClass('calendar-cell-selected') && selectedCalendarCells().length > 1) {
             $items = rangeContextMenuItems();
         } else {
-            $items = $cell.find('.dropdown-menu').first().children('li').clone();
+            var $menu = $cell.find('.dropdown-menu').first().clone();
+            if (!$menu.length) { $menu = $('<ul>'); }
+            if ($cell.attr('data-excusal-start')) {
+                var $partial = contextMenuItem('Partially excuse', function () { openPartialExcuseModal($cell); });
+                var $excuse = $menu.find('.calendar-excuse-link, .calendar-unexcuse-link').closest('li');
+                if ($excuse.length) { $excuse.after($partial); }
+                else { $menu.append($partial); }
+            }
+            $items = $menu.children('li');
             if ($items.length === 0) {
                 return;
             }

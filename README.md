@@ -5,13 +5,17 @@ Cheesy Hours is a project hour tracking app for the Bellarmine Robotics Lab. Tea
 are currently in the lab, and how long in total they have spent there over the course of an FRC season.
 
 Starting December 7, 2026 at midnight Pacific, mentors can sign any student in or out. Student Leaders and Student
-Admins can sign regular students in or out at the lab station. Schedule a start and end time for each build. An
+Admins can sign regular students in or out at the lab station while they are signed into the lab themselves.
+Schedule a start and end time for each build. An
 unclosed visit earns no hours at the end of its Pacific calendar day. Earlier confirmed visits retain their hours.
 The FRC site also supports checkout by registered mentors via SMS.
 
 For Fall 2026, the semester reports show both meeting credit and missed hours. From Spring 2027 onward they show
 missed hours. Optional builds contribute project hours. Missed hours come from required build time outside a
-student's confirmed visits. Mentors can start and lift a suspension on the student's profile.
+student's confirmed visits, starting ten minutes after the scheduled build begins. Confirmed visits earn project
+hours from sign-in. On a student's profile, mentors and attendance admins can excuse a specific interval by
+entering the scheduled build date, start time, and duration in minutes. That interval earns zero project or
+missed hours. Mentors can also start and lift a suspension on the profile.
 
 When logged in, students and mentors can view the leaderboard of students ranked by their total hours spent in the lab.
 
