@@ -12,8 +12,9 @@ The FRC site also supports checkout by registered mentors via SMS.
 
 For Fall 2026, the semester reports show both meeting credit and missed hours. From Spring 2027 onward they show
 missed hours. Optional builds contribute project hours. Missed hours come from required build time outside a
-student's confirmed visits, starting ten minutes after the scheduled build begins. Confirmed visits earn project
-hours from sign-in. On a student's profile, mentors and attendance admins can excuse a specific interval by
+student's confirmed visits, starting ten minutes after the scheduled build begins. If a student's final checkout
+falls within the last ten minutes of the build, missed hours stop at checkout. Project hours reflect the actual
+visit time. On a student's profile, mentors and attendance admins can excuse a specific interval by
 entering the scheduled build date, start time, and duration in minutes. That interval earns zero project or
 missed hours. Mentors can also start and lift a suspension on the profile.
 

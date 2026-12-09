@@ -60,13 +60,40 @@ class AttendancePolicyTest < Minitest::Test
     assert_equal 0, day[:missed]
   end
 
-  def test_only_the_first_ten_minutes_are_free_of_missed_hours
+  def test_sign_out_buffer_includes_exactly_ten_minutes_early
     assert_equal 170.minutes, day[:missed]
     visit(5, 170)
     assert_equal 165.minutes, day[:project]
-    assert_equal 10.minutes, day[:missed]
-    visit(170, 180)
     assert_equal 0, day[:missed]
+    assert_equal "Present", day[:status]
+    @student.lab_sessions.last.time_out -= 1.second
+    assert_equal 10.minutes + 1.second, day[:missed]
+  end
+
+  def test_final_checkout_waives_only_the_trailing_absence
+    visit(20, 171)
+    visit(175, 177)
+    excuse(176, 178)
+    assert_equal 14.minutes, day[:missed]
+    assert_equal 152.minutes, day[:project]
+    assert_equal "Partial", day[:status]
+    visit(179, 185)
+    assert_equal 15.minutes, day[:missed]
+  end
+
+  def test_unrelated_and_excluded_visits_do_not_grant_a_sign_out_buffer
+    visit(0, 120)
+    visit(150, 175)
+    @student.lab_sessions.last.excluded_from_total = true
+    visit(185, 190)
+    assert_equal 60.minutes, day[:missed]
+  end
+
+  def test_overlapping_buffers_do_not_create_project_hours
+    @build.ends_at = @first + 15.minutes
+    visit(1, 8)
+    assert_equal 0, day[:missed]
+    assert_equal 7.minutes, day[:project]
   end
 
   def test_short_build

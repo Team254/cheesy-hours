@@ -2,6 +2,7 @@ require "active_support/time"
 
 module Attendance
   SIGN_IN_BUFFER = 10.minutes
+  SIGN_OUT_BUFFER = 10.minutes
   CUTOVER = Time.find_zone!("America/Los_Angeles").local(2026, 12, 7).utc.freeze
   LEADERSHIP_ROLES = %w[STUDENT_LEADER STUDENT_ADMIN].freeze
   MENTOR_ROLES = %w[MENTOR MENTOR_ADMIN].freeze
@@ -143,6 +144,14 @@ module Attendance
      "Missed checkout" => "#596575", "Absent" => "#c00000", "Excused" => "#927000"}.fetch(status, "#647189")
   end
 
+  def missed_hours_end(first, last, closed_visits)
+    last_checkout = closed_visits.filter_map do |visit|
+      visit.time_out if visit.time_in < last && visit.time_out > [first, visit.time_in].max
+    end.max
+    return last_checkout if last_checkout && (last - SIGN_OUT_BUFFER...last).cover?(last_checkout)
+    last
+  end
+
   def day(student, build, visits, closed_visits, now = Time.now.utc)
     missed_checkout = visits.any?(&:missed_checkout)
     open = visits.any? { |visit| visit.time_out.nil? && !visit.missed_checkout }
@@ -162,8 +171,9 @@ module Attendance
     missed = 0
     if timed && !excused && !fully_excused && !before_join && !pending && !build.optional
       counted_from = [first + SIGN_IN_BUFFER, last].min
-      required = last - counted_from - student.excused_seconds_between(counted_from, last)
-      missed = [required - student.project_seconds_between(counted_from, last, closed_visits), 0].max
+      counted_until = [missed_hours_end(first, last, closed_visits), counted_from].max
+      required = counted_until - counted_from - student.excused_seconds_between(counted_from, counted_until)
+      missed = [required - student.project_seconds_between(counted_from, counted_until, closed_visits), 0].max
     end
     status = if before_join then "N/A"
              elsif fully_excused then "Excused"
